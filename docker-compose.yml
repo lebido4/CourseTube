@@ -1,0 +1,111 @@
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: course_video_postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-video_hosting}
+      POSTGRES_USER: ${POSTGRES_USER:-video_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-video_password}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-video_user} -d ${POSTGRES_DB:-video_hosting}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  minio:
+    image: minio/minio:RELEASE.2025-04-22T22-12-26Z
+    container_name: course_video_minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    ports:
+      - "${MINIO_API_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio_data:/data
+
+  auth-service:
+    build: ./auth-service
+    container_name: course_video_auth
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-video_user}:${POSTGRES_PASSWORD:-video_password}@postgres:5432/${POSTGRES_DB:-video_hosting}
+      JWT_SECRET: ${JWT_SECRET:-change-me-for-course-work}
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-1440}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin12345}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${AUTH_SERVICE_PORT:-8001}:8001"
+
+  video-service:
+    build: ./video-service
+    container_name: course_video_video
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-video_user}:${POSTGRES_PASSWORD:-video_password}@postgres:5432/${POSTGRES_DB:-video_hosting}
+      JWT_SECRET: ${JWT_SECRET:-change-me-for-course-work}
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+      MINIO_ENDPOINT: minio:9000
+      MINIO_PUBLIC_URL: ${MINIO_PUBLIC_URL:-http://localhost:9000}
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      MINIO_VIDEO_BUCKET: ${MINIO_VIDEO_BUCKET:-videos}
+      MINIO_COVER_BUCKET: ${MINIO_COVER_BUCKET:-covers}
+      MAX_VIDEO_SIZE_MB: ${MAX_VIDEO_SIZE_MB:-500}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_started
+    ports:
+      - "${VIDEO_SERVICE_PORT:-8002}:8002"
+
+  interaction-service:
+    build: ./interaction-service
+    container_name: course_video_interaction
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-video_user}:${POSTGRES_PASSWORD:-video_password}@postgres:5432/${POSTGRES_DB:-video_hosting}
+      JWT_SECRET: ${JWT_SECRET:-change-me-for-course-work}
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${INTERACTION_SERVICE_PORT:-8003}:8003"
+
+  api-gateway:
+    build: ./api-gateway
+    container_name: course_video_gateway
+    environment:
+      AUTH_SERVICE_URL: http://auth-service:8001
+      VIDEO_SERVICE_URL: http://video-service:8002
+      INTERACTION_SERVICE_URL: http://interaction-service:8003
+      FRONTEND_ORIGIN: ${FRONTEND_ORIGIN:-http://localhost:3000}
+    depends_on:
+      - auth-service
+      - video-service
+      - interaction-service
+    ports:
+      - "${API_GATEWAY_PORT:-8000}:8000"
+
+  frontend:
+    build: ./frontend
+    container_name: course_video_frontend
+    environment:
+      VITE_API_URL: ${VITE_API_URL:-http://localhost:8000/api}
+    depends_on:
+      - api-gateway
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+
+volumes:
+  postgres_data:
+  minio_data:
